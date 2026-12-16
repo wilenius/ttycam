@@ -29,6 +29,47 @@ python3 render.py shot.toml still.png --still 1.8     # one frame, for the poste
 
 The included demo.cast is a real Lazygit session: a file is staged and a commit summary is typed. Rendering only replays the recorded output. It does not run any commands or touch a Git repository.
 
+### Ubuntu 24.04
+
+Ubuntu 24.04 ships Python 3.12, Pillow 10.2, GCC 13 and FFmpeg 6.1, which are all recent enough. Install them, along with the font, from the archive:
+
+```sh
+sudo apt install python3 python3-pil python3-pil.imagetk python3-tk \
+                 build-essential ffmpeg fontconfig fonts-ibm-plex pkg-config git
+```
+
+`ffmpeg` provides ffprobe and ffplay too. `python3-tk` and `python3-pil.imagetk` are only needed for the preview window (`--view window`). This is enough for video input.
+
+**libghostty-vt.** The Ubuntu archive has no Ghostty package. The community PPA (`ghostty 1.3.1-0~ppa2`) installs a `libghostty-vt` that reports version 0.1.0. It only contains the key, SGR and OSC parsers, without the terminal and render-state API that grid.c uses, so cast rendering fails with errors such as:
+
+```
+grid.c:9:8: error: unknown type name 'GhosttyTerminal'
+```
+
+Build libghostty-vt from the Ghostty 1.4.0 source instead. This needs Zig 0.17, which is not in the Ubuntu archive, so take the official build from ziglang.org. The commands below install it into your home directory and leave the Ghostty application alone, if you have one:
+
+```sh
+mkdir -p ~/.local/opt
+curl -L https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz | tar xJ -C ~/.local/opt
+git clone --depth 1 --branch v1.4.0 https://github.com/ghostty-org/ghostty
+cd ghostty
+~/.local/opt/zig-x86_64-linux-0.17.1/zig build -Demit-lib-vt -Doptimize=ReleaseFast --prefix ~/.local/ghostty-vt
+```
+
+The first build downloads a few of Ghostty's dependencies. render.py compiles grid.c with plain `cc … -lghostty-vt`, so point the compiler and the loader at the new copy. These paths are searched before the system ones:
+
+```sh
+export CPATH=$HOME/.local/ghostty-vt/include
+export LIBRARY_PATH=$HOME/.local/ghostty-vt/lib
+export LD_LIBRARY_PATH=$HOME/.local/ghostty-vt/lib
+export PKG_CONFIG_PATH=$HOME/.local/ghostty-vt/share/pkgconfig
+pkg-config --modversion libghostty-vt   # 0.1.0-dev; the PPA's library says 0.1.0
+```
+
+`LD_LIBRARY_PATH` matters if the Ghostty PPA is installed. Both libraries are named `libghostty-vt.so.0`, so without it Python loads the PPA's copy and stops with `undefined symbol: ghostty_render_state_row_iterator_next`. Add the exports to your shell profile to keep them. Then the commands above work with demo.cast.
+
+All of this was tested on Ubuntu 24.04.5 with the Ghostty 1.3.1 PPA package installed: demo.cast and video input, `--still`, and `preview.py --sheet`.
+
 ## Preview while editing
 
 Keep preview.py running next to your editor. It renders again each time you save the TOML.
