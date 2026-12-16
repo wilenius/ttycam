@@ -1,0 +1,38 @@
+# The edit. Times are seconds. The source can also be a normal video.
+source = "demo.cast"
+duration = 10.5
+fps = 24
+width = 1920
+font = "IBM Plex Mono"
+background = "0c131d"
+foreground = "e2ecf6"
+cursor = "ffce77"
+grain = 1.65
+vignette = 0.48
+
+# Map movie time to recording time. Repeat a source time to hold the action.
+time_map = [[0, 0], [10.5, 10.5]]
+
+# Camera keyframes. Each row needs a time t; any other field it leaves out is
+# carried over from the row before, so {t = ...} alone holds the shot.
+#   x, y     centre of the shot on the terminal (fractions, top left is 0, 0)
+#   mag      magnification, 1 fits the whole source
+#   persp    perspective, mostly sideways;  pitch: + looks from above, - from below
+#   roll     rotation in degrees
+#   blur     defocus radius at the centre (1080p pixels);  grad: change across the frame
+# focus_follows_tilt = true   # blur grows with depth instead of along a fixed diagonal
+camera = [
+  {t = 0.00, x = 0.550, y = 0.357, mag = 7.52, persp = 0.47, pitch = -2, roll = 10, blur = 54, grad = 29},  # key 1
+  {t = 1.75, x = 0.551, y = 0.390, mag = 3.72, persp = 0.18, pitch = 0, roll = 3.2, blur = 0, grad = 22},              # key 2
+  {t = 2.67},                                                                   # key 3: hold
+  {t = 4.42, x = 0.500, y = 0.500, mag = 0.92, persp = 0, roll = 0, grad = 0},  # key 4: whole screen
+  {t = 6.36},                                                                   # key 5: hold
+  {t = 7.28, x = 0.161, y = 0.366, mag = 3.38},                                 # key 6: commit box
+  {t = 10.5},                                                                   # key 7: hold to the end
+]
+
+# start, end, key, caption, centre x and y (fractions of the final frame)
+keys = [
+  [4.73, 5.65, "Space", "Stage file", 0.73, 0.75],
+  [5.78, 6.35, "C", "Commit", 0.73, 0.75],
+]
