@@ -1,6 +1,6 @@
 """Render a fixed-size asciicast or video using a TOML camera track. Python 3.11+."""
 from pathlib import Path
-import argparse, ctypes as C, json, struct, subprocess as sp, tempfile, tomllib
+import argparse, ctypes as C, io, json, os, re, struct, subprocess as sp, sys, tempfile, tomllib
 from functools import lru_cache
 from PIL import Image, ImageDraw, ImageFont
 
@@ -27,22 +27,32 @@ def font(family, size, style='Regular'):
 # Draw continuous borders even if the font has short box-drawing glyphs.
 BOX = dict(zip("─│╭╮╯╰┌┐┘└├┤┬┴┼",["lr","ud","rd","ld","lu","ru","rd","ld","lu","ru","urd","uld","lrd","lru","lrud"]))
 
-def paint(raw,cols,rows,cfg):
+def paint(raw,cols,rows,cfg,images=()):
+    """Paint the cells. images holds (layer, z, RGBA image, x, y) in canvas pixels, drawn in
+    Ghostty's order: below the cell backgrounds, below the text, or above the text."""
     image = Image.new('RGB',(CW*cols,CH*rows),'#'+cfg['background'])
+    layers = [sorted((p for p in images if p[0]==n),key=lambda p:p[1]) for n in range(3)]
+    def draw(layer):
+        for _,_,pixels,x,y in layer: image.paste(pixels,(x,y),pixels)
+    draw(layers[0])
     g = ImageDraw.Draw(image)
-    text = []
+    default = bytes.fromhex(cfg['background'])
+    marks, text = [], []
     for i, (s,r,v,b,e,f,h,attr) in enumerate(CELL.iter_unpack(raw)):
         x,y = i%cols*CW, i//cols*CH
         fg,bg = (r,v,b),(e,f,h)
-        ch = s.split(b'\0')[0].decode('utf8','replace')
         if attr & 8: fg=tuple((a+z)//2 for a,z in zip(fg,bg))
-        cursor=attr>>4
+        cursor=attr>>4&7
         if cursor==2: fg,bg=bg,'#'+cfg['cursor']
-        g.rectangle((x,y,x+CW-1,y+CH-1),bg)
+        if bg!=tuple(default): g.rectangle((x,y,x+CW-1,y+CH-1),bg)   # default cells show the images below
+        if cursor or attr&4: marks.append((x,y,fg,cursor,attr))
+        ch = '' if attr&128 else s.split(b'\0')[0].decode('utf8','replace')   # 128: an image placeholder
+        if ch and ch!=' ': text.append((ch,x,y,fg,attr))
+    draw(layers[1])
+    for x,y,fg,cursor,attr in marks:
         if cursor==1: g.rectangle((x,y,x+4,y+CH-1),'#'+cfg['cursor'])
         if cursor==3 or attr&4: g.rectangle((x,y+CH-4,x+CW-1,y+CH-1),fg)
         if cursor==4: g.rectangle((x,y,x+CW-1,y+CH-1),outline=fg,width=3)
-        if ch and ch!=' ': text.append((ch,x,y,fg,attr))
     for ch,x,y,fg,attr in text:
         if ch in BOX:
             mid=(x+CW//2,y+CH//2)
@@ -63,7 +73,97 @@ def paint(raw,cols,rows,cfg):
         else:
             style=('Medium','Bold','Medium Italic','Bold Italic')[attr&3]
             g.text((x+CW//2,y+CH//2-2),ch,font=font(cfg['font'],66,style),fill=fg,anchor='mm')
+    draw(layers[2])
     return image
+
+class Placement(C.Structure):
+    _fields_=[('generation',C.c_uint64),('id',C.c_uint32),('layer',C.c_int32),('z',C.c_int32),
+              ('col',C.c_int32),('row',C.c_int32),('offset_x',C.c_uint32),('offset_y',C.c_uint32),
+              ('pixel_w',C.c_uint32),('pixel_h',C.c_uint32),('src_x',C.c_uint32),('src_y',C.c_uint32),
+              ('src_w',C.c_uint32),('src_h',C.c_uint32),('pad',C.c_uint32)]
+
+class ImageInfo(C.Structure):
+    _fields_=[('generation',C.c_uint64),('len',C.c_uint64),('width',C.c_uint32),('height',C.c_uint32),
+              ('format',C.c_uint32),('pad',C.c_uint32)]
+
+DECODE=C.CFUNCTYPE(C.c_int,C.c_void_p,C.c_size_t,C.c_void_p,C.POINTER(C.c_uint32),C.POINTER(C.c_uint32))
+MODES={0:'RGB',1:'RGBA',3:'LA',4:'L'}   # Ghostty's Kitty image formats; PNG (2) is decoded on arrival
+
+def png_decoder():
+    """A PNG decoder for Ghostty, with Pillow. Called twice per image: first to decode and
+    report the size, then to copy the RGBA pixels into memory Ghostty owns."""
+    last=[b'']
+    def decode(data,n,out,w,h):
+        try:
+            if not out:
+                with Image.open(io.BytesIO(C.string_at(data,n))) as im: rgba=im.convert('RGBA')
+                last[0]=rgba.tobytes()
+                w[0],h[0]=rgba.size
+            else: C.memmove(out,last[0],len(last[0]))
+            return 1
+        except Exception as e:
+            print(f'Could not decode a PNG image in the recording: {e}',file=sys.stderr)
+            return 0
+    return DECODE(decode)
+
+class Images:
+    """Turns Ghostty's image placements into images for paint(), scaled to the painted cells."""
+    def __init__(self,grid,scale):
+        self.grid,self.scale=grid,scale
+        self.pixels,self.placed={},{}
+        self.buf=(Placement*64)()
+
+    def __call__(self):
+        n=self.grid.placements(self.buf,len(self.buf))
+        if n==-2:
+            self.buf=(Placement*(len(self.buf)*4))()
+            return self()
+        if n<0: raise RuntimeError(f'Native renderer error {n} reading images')
+        sx,sy=self.scale
+        out,pixels,placed=[],{},{}
+        for p in self.buf[:n]:
+            key=(p.id,p.generation)
+            if key not in pixels: pixels[key]=self.pixels[key] if key in self.pixels else self.read(p.id)
+            if pixels[key] is None: continue
+            w,h=round(p.pixel_w*sx),round(p.pixel_h*sy)
+            if w<=0 or h<=0 or p.src_w<=0 or p.src_h<=0: continue
+            look=key+(p.src_x,p.src_y,p.src_w,p.src_h,w,h)
+            if look not in placed:
+                placed[look]=self.placed[look] if look in self.placed else pixels[key].crop(
+                    (p.src_x,p.src_y,p.src_x+p.src_w,p.src_y+p.src_h)).resize((w,h),Image.Resampling.LANCZOS)
+            out.append((p.layer,p.z,placed[look],p.col*CW+round(p.offset_x*sx),p.row*CH+round(p.offset_y*sy)))
+        self.pixels,self.placed=pixels,placed   # forget images that left the screen
+        return out
+
+    def read(self,id):
+        info=ImageInfo()
+        if self.grid.image(id,C.byref(info),None,0) or info.format not in MODES: return None
+        buf=C.create_string_buffer(info.len)
+        check(self.grid.image(id,C.byref(info),buf,info.len))
+        return Image.frombytes(MODES[info.format],(info.width,info.height),buf.raw).convert('RGBA')
+
+def image_scale(cfg):
+    """Canvas pixels per recording-terminal pixel. Keep the image's aspect ratio when the
+    cells are shaped differently, so images cover the same rows as in the recording."""
+    w,h=cfg.get('cell_px',(CW,CH))
+    sx,sy=CW/w,CH/h
+    return (sy,sy) if abs(sx/sy-1)>.02 else (sx,sy)
+
+KITTY=re.compile(r'\x1b_G([^;\x1b]*)')
+
+def image_warnings(updates,cfg):
+    """Warn about Kitty graphics that a replay cannot show as they were."""
+    keys=[dict(kv.split('=',1) for kv in m.group(1).split(',') if '=' in kv)
+          for m in KITTY.finditer(b''.join(data for _,data in updates).decode('utf8','replace'))]
+    if not keys: return
+    if any(k.get('t') in ('f','t','s') for k in keys):
+        print('Warning: the recording sends images as local files, which are not in the recording '
+              'and are not drawn. Record with inline transfer, e.g. kitten icat --transfer-mode=stream.',
+              file=sys.stderr)
+    if 'cell_px' not in cfg:
+        print('Warning: the recording has Kitty graphics but the shot has no cell_px. Set it to the '
+              "recording terminal's cell size in pixels, or images are sized for 42 x 76 px cells.",
+              file=sys.stderr)
 
 def feed_cast(path,cfg,temp):
     events = [json.loads(line) for line in path.read_text().splitlines()
@@ -75,7 +175,10 @@ def feed_cast(path,cfg,temp):
     if not (0 < w <= 240 and 0 < h <= 90): raise ValueError('Use a smaller terminal grid')
     grid=build('grid',['-lghostty-vt'],temp)
     colors=bytes.fromhex(PALETTE+cfg['foreground']+cfg['background'])
-    check(grid.start(w,h,colors))
+    decode=png_decoder()   # keep a reference while Ghostty may call it
+    cell_w,cell_h=cfg.get('cell_px',(CW,CH))
+    check(grid.start(w,h,colors,cell_w,cell_h,decode))
+    images=Images(grid,image_scale(cfg))
     buf=C.create_string_buffer(w*h*CELL.size)
     try:
         time=0
@@ -84,6 +187,7 @@ def feed_cast(path,cfg,temp):
             time=time+t if version==3 else t
             if kind=='r' and value!=f'{w}x{h}': raise ValueError('Record at a fixed terminal size')
             if kind=='o': updates.append((time,value.encode()))
+        image_warnings(updates,cfg)
         events=iter(updates)
         event=next(events,None)
         if event is None: raise ValueError('No terminal output')
@@ -98,7 +202,7 @@ def feed_cast(path,cfg,temp):
                 initial=False
                 data=b''.join(parts)
                 check(grid.screen(data,len(data),buf))
-                yield paint(buf.raw,w,h,cfg)
+                yield paint(buf.raw,w,h,cfg,images())
             else: yield None
     finally: grid.finish()
 
@@ -193,6 +297,10 @@ def load(shot):
         raise ValueError('Use increasing timeline points and nondecreasing source times')
     if any(len(bytes.fromhex(cfg[key]))!=3 for key in ['foreground','background','cursor']):
         raise ValueError('Colours must be six hex digits')
+    if 'cell_px' in cfg:
+        cell=cfg['cell_px']
+        if not (isinstance(cell,list) and len(cell)==2 and all(isinstance(v,int) and 0<v<=1000 for v in cell)):
+            raise ValueError('cell_px must be two whole numbers of pixels, [width, height]')
     return cfg
 
 def frame_size(w):
@@ -230,23 +338,30 @@ def run(args,temp):
     w,h=frame_size(args.width or cfg['width'])
     output=args.output.resolve()
     if output.exists(): raise FileExistsError(f'Choose a new output filename: {output}')
+    # Write beside the output and rename on success, so a failed render leaves nothing behind.
+    partial=output.with_name(f'.{output.stem}.partial{output.suffix}')
     proc=None
     try:
         if args.still is None:
-            proc=sp.Popen(['ffmpeg','-v','error','-n','-f','rawvideo','-pix_fmt','rgb24',
+            proc=sp.Popen(['ffmpeg','-v','error','-y','-f','rawvideo','-pix_fmt','rgb24',
                 '-s',f'{w}x{h}','-r',str(fps),'-i','-','-an','-c:v','libx264','-threads','6',
                 '-vf','scale=out_color_matrix=bt709','-colorspace','bt709','-color_primaries','bt709',
                 '-color_trc','bt709','-crf','15','-preset','fast','-pix_fmt','yuv420p',
-                '-movflags','+faststart',str(output)],stdin=sp.PIPE)
+                '-movflags','+faststart',str(partial)],stdin=sp.PIPE)
         times=[args.still] if args.still is not None else (i/fps for i in range(round(cfg['duration']*fps)))
         for t,frame,_ in shoot(cfg,w,times,temp):
             captions(frame,t,cfg)
             if proc: proc.stdin.write(frame.tobytes())
-            else: frame.save(output)
-    finally:
+            else: frame.save(partial)
         if proc:
             proc.stdin.close()
             if proc.wait(): raise RuntimeError('Encoding failed')
+        os.replace(partial,output)
+    finally:
+        if proc:
+            if not proc.stdin.closed: proc.stdin.close()
+            proc.wait()
+        partial.unlink(missing_ok=True)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)

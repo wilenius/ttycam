@@ -10,7 +10,7 @@ It is built with art-house terminal movies in mind, but perhaps useful for any d
 
 ## The apparatus
 
-- **The source.** An [asciinema](https://asciinema.org) recording, replayed through Ghostty's terminal engine (libghostty-vt) and painted cell by cell at high resolution, so the camera can come close without the image turning to mush. Ordinary video works too, for GUIs, inline images and anything else a cell grid cannot hold.
+- **The source.** An [asciinema](https://asciinema.org) recording, replayed through Ghostty's terminal engine (libghostty-vt) and painted cell by cell at high resolution, so the camera can come close without the image turning to mush. Images drawn with the Kitty graphics protocol appear where the terminal showed them (see [Images in the terminal](#images-in-the-terminal)). Ordinary video works too, for GUIs and anything else a cell grid cannot hold.
 - **The lens.** A small simulated camera, written in C. It moves across a tilted screen plane and integrates a circular aperture in linear light. It does perspective, pitch, roll, defocus (along a fixed gradient, or following the depth of the tilted screen), vignetting and grain. It is not a physical model and makes no attempt at calibration.
 - **The edit.** A TOML file holds the camera track, an optional time map (freeze, skip, slow down) and key captions.
 - **The monitor.** A preview tool re-renders the shot each time you save the file.
@@ -128,13 +128,35 @@ Rows can also be plain lists, `[t, x, y, mag, persp, roll, blur, grad]`, optiona
 
 **Time.** The optional time_map pairs movie seconds with source seconds. For a two-second freeze at second 3, use `time_map = [[0,0], [3,3], [5,3], [10,8]]` and set duration to 10. Source time can hold or move forward, never back. Terminal output that is skipped still updates the screen.
 
+**Cell size.** `cell_px = [w, h]` at the top level gives the recording terminal's cell size in pixels. It only matters for casts with images. See below.
+
 **Captions.** Each keys entry, `[start, end, key, caption, x, y]`, shows a key label and a short caption during that interval of the movie, centred at x, y as fractions of the final frame.
+
+## Images in the terminal
+
+Programs can draw images in Ghostty, kitty and WezTerm with the Kitty graphics protocol, as `preview.py --sheet` and `kitten icat` do. ttycam replays these through Ghostty's engine too. Each image is drawn at its place on the grid, over or under the text as the program asked, and it scrolls and disappears as it did in the terminal. PNG, raw RGB or RGBA and zlib-compressed data all work, and so do Unicode placeholders.
+
+The terminal sizes an image by its cell size in pixels, so the shot has to give it. Measure it once in the window you record in. Ghostty reports the size of its grid, without padding:
+
+```sh
+python3 -c "import preview; c, r, x, y = preview.term_size(); print(x/c, y/r)"
+```
+
+Put the result in the TOML as `cell_px = [10, 21]` (whole pixels). ttycam paints cells at 42 × 76 pixels and scales the images to match. If the recording terminal's cells have a different shape, the images are scaled by height and keep their aspect ratio, so they cover the same rows as in the recording, but may be slightly wider or narrower than the columns they had. Without `cell_px`, images are sized as if the cells were 42 × 76 pixels, and the render warns. This matters most for images sent at their own pixel size, as `kitten icat` does: their width in columns is their width in pixels divided by the cell width. An image placed by a column or row count (`c=` or `r=`) depends only on the shape of the cells, so `cell_px` changes it much less. `asciinema rec` reports no pixel size to the program it records, so `preview.py --sheet` places the sheet that way inside it.
+
+Limits:
+
+- Only images sent inside the recording can be shown. Programs may instead pass a file name or shared memory (`t=f`, `t=t`, `t=s`). The pixels are then not in the cast, and ttycam never reads local files while replaying, so these images are left out with a warning. `kitten icat --transfer-mode=stream` sends the data inline.
+- Animated images show their current frame only. Animation is not played.
+- Sixel and iTerm2 images are not supported. Ghostty draws neither.
+
+**record_sheet.py** records `preview.py --sheet` in a pseudoterminal as sheet.cast, with the sheet it drew as sheet.png and a flat shot, sheet.toml. It is a test: a still of sheet.toml should show sheet.png at the top left of the screen.
 
 ## Shooting your own footage
 
 1. Copy simple.toml and change its source and duration. Source paths are relative to the TOML file.
-2. For a terminal session, run `asciinema rec take.cast` inside Ghostty. Use an ordinary uncompressed v2 or v3 cast. Keep the window at one size, perform the steps and exit the recording shell. Hold the final view for a moment before closing a full-screen application. Trim with the movie duration or with time_map.
-3. For a GUI, inline images, special glyphs or an exact Ghostty appearance, record only the application window at high resolution, then set the source to that MP4 or MKV. The film will be silent. Narration can be added later in your editor.
+2. For a terminal session, run `asciinema rec take.cast` inside Ghostty. If it shows images, set `cell_px` as described in [Images in the terminal](#images-in-the-terminal). Use an ordinary uncompressed v2 or v3 cast. Keep the window at one size, perform the steps and exit the recording shell. Hold the final view for a moment before closing a full-screen application. Trim with the movie duration or with time_map.
+3. For a GUI, special glyphs or an exact Ghostty appearance, record only the application window at high resolution, then set the source to that MP4 or MKV. The film will be silent. Narration can be added later in your editor.
 4. Frame with the preview, then render. The camera and the timing can be changed endlessly without repeating the performance. Actors have been known to appreciate this.
 
 For longer productions, keep takes short and keep the original recordings alongside the TOML edits. Check every recording for private text before sharing it: a terminal remembers everything.
@@ -143,10 +165,11 @@ For longer productions, keep takes short and keep the original recordings alongs
 
 - **render.py** loads the shot, replays the source and drives the lens. It also paints the terminal cells with Pillow, drawing box-drawing characters itself so borders join up.
 - **preview.py** is the monitor: the looping video, the contact sheet, the HUD and the viewer window.
-- **grid.c** asks Ghostty's terminal engine for characters, styling and cursor state. It produces a grid of cells, so it knows nothing about an application's own widgets. It does not reproduce Ghostty's native renderer, image protocols, font fallback, ligatures, or every cursor and text attribute. Terminal resizes are not supported. For a demanding application, compare a sample frame with the original before recording a whole episode.
+- **grid.c** asks Ghostty's terminal engine for characters, styling and cursor state. It produces a grid of cells, so it knows nothing about an application's own widgets. It also lists the Kitty graphics placements and hands their pixels to render.py, which decodes PNG with Pillow. It does not reproduce Ghostty's native renderer, Sixel or iTerm2 images, Kitty animation, font fallback, ligatures, or every cursor and text attribute. Terminal resizes are not supported. For a demanding application, compare a sample frame with the original before recording a whole episode.
 - **lens.c** is the camera. It treats cast and video input the same way. For video input, only the timing, framing, effects and overlays can be changed, and the source resolution is fixed.
 - **shot.toml** is the demo's edit, and **simple.toml** a minimal starting point.
 - **demo.cast** is real output from Lazygit 0.66.3 in a temporary Git repository. The recorder groups repaints into single actions and assigns presentation times. The take stops before the commit is submitted, for dramatic reasons.
+- **record_sheet.py** records a contact sheet drawn with Kitty graphics, to test image replay. See [Images in the terminal](#images-in-the-terminal).
 - **record_demo.py** re-stages the performance with Git and Lazygit and replaces demo.cast. It uses a private temporary repository, an isolated configuration and a pseudoterminal. To change the performance, edit ACTIONS or the sample file.
 
 ## License
