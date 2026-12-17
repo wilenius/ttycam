@@ -9,6 +9,7 @@ foreground = "e2ecf6"
 cursor = "ffce77"
 grain = 1.65
 vignette = 0.48
+crt = "green"
 
 # Map movie time to recording time. Repeat a source time to hold the action.
 time_map = [[0, 0], [10.5, 10.5]]
@@ -21,6 +22,7 @@ time_map = [[0, 0], [10.5, 10.5]]
 #   roll     rotation in degrees
 #   blur     defocus radius at the centre (1080p pixels);  grad: change across the frame
 # focus_follows_tilt = true   # blur grows with depth instead of along a fixed diagonal
+# crt = "green"                # film a CRT: green, amber, white or c64 (see README)
 camera = [
   {t = 0.00, x = 0.550, y = 0.357, mag = 7.52, persp = 0.47, pitch = -2, roll = 10, blur = 54, grad = 29},  # key 1
   {t = 1.75, x = 0.551, y = 0.390, mag = 3.72, persp = 0.18, pitch = 0, roll = 3.2, blur = 0, grad = 22},              # key 2

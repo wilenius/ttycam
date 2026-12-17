@@ -284,6 +284,58 @@ def camera(rows):
         out.append(values)
     return out
 
+# The CRT the camera films. A preset gives the tube, and any other key overrides it.
+PHOSPHORS=dict(green='33ff66',amber='ffb000',white='dfe8ff')
+MASKS=('none','grille','shadow','slot')
+CRT_BASE=dict(phosphor='rgb',lines_per_row=10,dots_per_col=10,scanlines=.6,halation=.3,
+              persistence=0.,curvature=.03,bleed=0.,hum=0.,mask='none',mask_strength=.5,bezel='060606')
+CRT_PRESETS={
+    'green':dict(phosphor='green',persistence=.06,hum=.02),   # P1, a VT100 or a green screen
+    'amber':dict(phosphor='amber',persistence=.04,hum=.02),   # P3
+    'white':dict(phosphor='white',persistence=.02,hum=.02),   # P4
+    'c64':dict(lines_per_row=8,dots_per_col=8,mask='slot',mask_strength=.45,bleed=1.2,
+               scanlines=.5,halation=.35,curvature=.05,persistence=.015,hum=.03),   # a colour monitor on composite
+}
+
+def tube(spec):
+    """Validate the [crt] table, or a preset name given as crt = "green". Returns the full settings."""
+    if isinstance(spec,str): spec={'preset':spec}
+    if not isinstance(spec,dict): raise ValueError('crt must be a preset name or a table')
+    preset=spec.get('preset','green')
+    if preset not in CRT_PRESETS: raise ValueError(f'crt preset must be one of {", ".join(CRT_PRESETS)}')
+    known=set(CRT_BASE)|{'preset','lines','dots'}
+    if bad:=set(spec)-known: raise ValueError(f'crt: unknown {", ".join(sorted(bad))}; use {", ".join(sorted(known))}')
+    out={**CRT_BASE,**CRT_PRESETS[preset],**spec}
+    ph=out['phosphor']
+    if not (ph=='rgb' or ph in PHOSPHORS or (isinstance(ph,str) and re.fullmatch(r'[0-9a-fA-F]{6}',ph))):
+        raise ValueError(f'crt phosphor must be rgb, {", ".join(PHOSPHORS)} or six hex digits')
+    if out['mask'] not in MASKS: raise ValueError(f'crt mask must be one of {", ".join(MASKS)}')
+    if ph!='rgb' and out['mask']!='none':
+        raise ValueError('crt: a monochrome tube has no mask; use phosphor = "rgb" or mask = "none"')
+    for key,lo,hi in (('scanlines',0,1),('halation',0,4),('persistence',0,10),('curvature',0,.5),
+                      ('bleed',0,8),('hum',0,1),('mask_strength',0,1)):
+        if not (isinstance(out[key],(int,float)) and lo<=out[key]<=hi):
+            raise ValueError(f'crt {key} must be a number from {lo} to {hi}')
+    for key in ('lines_per_row','dots_per_col','lines','dots'):
+        if key in out and not (isinstance(out[key],int) and 0<out[key]<=4096):
+            raise ValueError(f'crt {key} must be a positive whole number')
+    if len(bytes.fromhex(out['bezel']))!=3: raise ValueError('crt bezel must be six hex digits')
+    return out
+
+def crt_params(crt,size,cast):
+    """The lens's CRT settings for a source of this size. A cast's signal follows its cells."""
+    w,h=size
+    sh=crt.get('lines',h//CH*crt['lines_per_row'] if cast else 240)
+    sw=crt.get('dots',w//CW*crt['dots_per_col'] if cast else round(sh*w/h))
+    if not (0<sw<=w and 0<sh<=h): raise ValueError(f'crt: a {sw} x {sh} signal does not fit the {w} x {h} source')
+    ph=crt['phosphor']
+    tint=bytes.fromhex(PHOSPHORS.get(ph,ph)) if ph!='rgb' else b'\xff\xff\xff'
+    lin=[(c/255)**2 for c in tint]
+    peak=max(lin)
+    return [sw,sh,float(ph!='rgb'),*(c/peak for c in lin),crt['scanlines'],crt['halation'],
+            crt['persistence'],crt['curvature'],crt['bleed'],crt['hum'],MASKS.index(crt['mask']),
+            crt['mask_strength'],*bytes.fromhex(crt['bezel'])]
+
 def load(shot):
     """Read and validate a shot file. Returns the config with 'path' set to the source."""
     cfg=tomllib.loads(shot.read_text())
@@ -301,6 +353,7 @@ def load(shot):
         cell=cfg['cell_px']
         if not (isinstance(cell,list) and len(cell)==2 and all(isinstance(v,int) and 0<v<=1000 for v in cell)):
             raise ValueError('cell_px must be two whole numbers of pixels, [width, height]')
+    if 'crt' in cfg: cfg['crt']=tube(cfg['crt'])
     return cfg
 
 def frame_size(w):
@@ -313,22 +366,30 @@ def shoot(cfg,w,times,temp):
     w,h=frame_size(w)
     lens=build('lens',['-fopenmp','-lm'],temp)
     lens.photograph.restype=None
+    lens.advance.argtypes=[C.c_float]
+    crt=cfg.get('crt')
     path=cfg['path']
     frames=(feed_cast if path.suffix=='.cast' else feed_video)(path,cfg,temp)
     next(frames)
     buf=C.create_string_buffer(w*h*3)
     bg=bytes.fromhex(cfg['background'])
     source=None
+    before=None
     try:
         for i,t in enumerate(times):
             image=frames.send(at(cfg['time_map'],t)[0])
             next(frames)
             if image is not None:
+                if crt and source is None:
+                    params=crt_params(crt,image.size,path.suffix=='.cast')
+                    check(lens.crt((C.c_float*len(params))(*params)))
                 source=image
                 check(lens.texture(image.tobytes(),*image.size,bg))
+            if crt: lens.advance(0 if before is None else t-before)   # the phosphor fades in movie time
+            before=t
             row=at(cfg['camera'],t,True)
-            params=row[:7]+[cfg['vignette'],cfg['grain'],row[7],float(cfg.get('focus_follows_tilt',False))]
-            lens.photograph(buf,w,h,i,(C.c_float*11)(*params))
+            params=row[:7]+[cfg['vignette'],cfg['grain'],row[7],float(cfg.get('focus_follows_tilt',False)),t]
+            lens.photograph(buf,w,h,i,(C.c_float*12)(*params))
             yield t,Image.frombytes('RGB',(w,h),buf.raw),source
     finally: frames.close()
 

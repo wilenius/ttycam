@@ -11,7 +11,7 @@ It is built with art-house terminal movies in mind, but perhaps useful for any d
 ## The apparatus
 
 - **The source.** An [asciinema](https://asciinema.org) recording, replayed through Ghostty's terminal engine (libghostty-vt) and painted cell by cell at high resolution, so the camera can come close without the image turning to mush. Images drawn with the Kitty graphics protocol appear where the terminal showed them (see [Images in the terminal](#images-in-the-terminal)). Ordinary video works too, for GUIs and anything else a cell grid cannot hold.
-- **The lens.** A small simulated camera, written in C. It moves across a tilted screen plane and integrates a circular aperture in linear light. It does perspective, pitch, roll, defocus (along a fixed gradient, or following the depth of the tilted screen), vignetting and grain. It is not a physical model and makes no attempt at calibration.
+- **The lens.** A small simulated camera, written in C. It moves across a tilted screen plane and integrates a circular aperture in linear light. It does perspective, pitch, roll, defocus (along a fixed gradient, or following the depth of the tilted screen), vignetting and grain. The screen it films can be a CRT (see [The CRT](#the-crt)). It is not a physical model and makes no attempt at calibration.
 - **The edit.** A TOML file holds the camera track, an optional time map (freeze, skip, slow down) and key captions.
 - **The monitor.** A preview tool re-renders the shot each time you save the file.
 
@@ -151,6 +151,39 @@ Limits:
 - Sixel and iTerm2 images are not supported. Ghostty draws neither.
 
 **record_sheet.py** records `preview.py --sheet` in a pseudoterminal as sheet.cast, with the sheet it drew as sheet.png and a flat shot, sheet.toml. It is a test: a still of sheet.toml should show sheet.png at the top left of the screen.
+
+## The CRT
+
+The camera can film a cathode-ray tube instead of a modern panel. The tube belongs to the set, not to the film. Its scanlines, phosphor and curved glass sit on the screen, so they come closer in a push-in, recede with a tilt, go soft with the focus and melt into an even glow in a wide shot. Captions stay sharp in front of it.
+
+```toml
+crt = "green"                  # a preset alone
+
+[crt]                          # or a preset with changes
+preset = "c64"
+curvature = 0.08
+```
+
+Put a `[crt]` table at the end of the file, since TOML adds every key below it to the table. The presets are `green` (P1, the classic green screen), `amber` (P3), `white` (P4) and `c64` (a colour monitor on a composite cable). Without `preset`, a table starts from `green`. Any of these keys overrides the preset:
+
+| Key | Meaning |
+| --- | --- |
+| phosphor | `green`, `amber`, `white`, six hex digits for another monochrome tint, or `rgb` for a colour tube. |
+| lines_per_row, dots_per_col | The tube's resolution, in scanlines per text row and dots per text column. The source is reduced to this before it is drawn, so the text goes soft as it did then. The monochrome presets use 10 × 10, like a VT100 character cell, and `c64` uses 8 × 8. |
+| lines, dots | The resolution as totals instead. Video sources use these, with 240 lines and square dots by default. |
+| scanlines | Depth of the dark gaps between scanlines, from 0 to 1. Bright lines are wider, so the gaps show most in dim parts. |
+| halation | Glow of light scattered in the glass. |
+| persistence | Afterglow half-life in seconds. Text that disappears fades instead of vanishing. Bright, sudden changes leave a short trail. |
+| curvature | Bulge of the glass, from 0 for a flat tube to 0.5. Curved tubes also get rounded corners. |
+| mask | Colour tubes only: `grille` (vertical stripes), `shadow` (dots), `slot` or `none`. |
+| mask_strength | How strongly the mask shows, from 0 to 1. |
+| bleed | Colour smear along the lines, in dots, as composite video gave it. |
+| hum | A slow, faint bar rolling down the screen, and a little flicker. |
+| bezel | Colour around the picture, six hex digits. |
+
+The tube settings are fixed for the whole shot. The camera does the moving.
+
+Reducing the source to a period resolution makes modern fonts soft, which is part of the look. For a sharper period look, record with a bitmap-style font that fits the cell, such as a VT220 or C64 lookalike. A 640 px preview of a wide shot has fewer than two pixels per scanline, so scanlines can show faint banding there that the full-size render does not have. The contact sheet's minimap ignores the curvature. A tube costs about half as much render time again, a little more while afterglow is fading.
 
 ## Shooting your own footage
 
