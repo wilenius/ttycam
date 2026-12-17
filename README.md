@@ -156,6 +156,8 @@ Limits:
 
 The camera can film a cathode-ray tube instead of a modern panel. The tube belongs to the set, not to the film. Its scanlines, phosphor and curved glass sit on the screen, so they come closer in a push-in, recede with a tilt, go soft with the focus and melt into an even glow in a wide shot. Captions stay sharp in front of it.
 
+![The Lazygit diff on a green phosphor tube, close enough to see the scanlines](docs/crt.jpg)
+
 ```toml
 crt = "green"                  # a preset alone
 
