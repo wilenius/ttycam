@@ -19,7 +19,7 @@ It is built with art-house terminal movies in mind, but perhaps useful for any d
 
 ## First render
 
-You need Linux, Python 3.11 or newer, Pillow, GCC with OpenMP, FFmpeg with libx264, ffprobe and Fontconfig. The example uses IBM Plex Mono. Cast input also needs the **libghostty-vt** headers and shared library. It was tested against Ghostty 1.4.0-arch1. Ghostty's C interface is still evolving, so a different version may need changes in grid.c. Check yours with `pkg-config --modversion libghostty-vt`. Video input does not need it. The small C helpers are compiled into a temporary directory on each run.
+You need Linux (tested on Manjaro, see Ubuntu below), Python 3.11 or newer, Pillow, GCC with OpenMP, FFmpeg with libx264, ffprobe and Fontconfig. The example uses IBM Plex Mono. Cast input also needs the **libghostty-vt** headers and shared library. It was tested against Ghostty 1.4.0-arch1. Ghostty's C interface is still evolving, so a different version may need changes in grid.c. Check yours with `pkg-config --modversion libghostty-vt`. Video input does not need it. The small C helpers are compiled into a temporary directory on each run.
 
 ```sh
 python3 render.py shot.toml preview.mp4 --width 960   # a quick look
@@ -154,7 +154,7 @@ Limits:
 
 ## The CRT
 
-The camera can film a cathode-ray tube instead of a modern panel. The tube belongs to the set, not to the film. Its scanlines, phosphor and curved glass sit on the screen, so they come closer in a push-in, recede with a tilt, go soft with the focus and melt into an even glow in a wide shot. Captions stay sharp in front of it.
+The camera can film a cathode-ray tube instead of a modern panel. Captions stay sharp in front of it.
 
 ![The Lazygit diff on a green phosphor tube, close enough to see the scanlines](docs/crt.jpg)
 
